@@ -5,7 +5,15 @@ import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
 import 'package:inventary/features/sales/domain/sale.dart';
 
-// ─── PALETA DE COLORES UNIFICADA ───
+// ═══════════════════════════════════════════════════════════
+//  DATOS DE TU NEGOCIO  (cámbialos aquí, salen en todos los PDF)
+// ═══════════════════════════════════════════════════════════
+const kBusinessName = 'MI TIENDA';
+const kBusinessNit = ''; // Ej: 'NIT: 1234567019' (vacío = no se muestra)
+const kBusinessAddress = ''; // Ej: 'Av. Principal #123, Yacuiba'
+const kBusinessPhone = ''; // Ej: 'Tel: +591 7XXXXXXX'
+
+// ─── PALETA DE COLORES ───
 const _kDarkGreen = PdfColor.fromInt(0xFF004D40);
 const _kLightGrey = PdfColor.fromInt(0xFFF5F5F5);
 const _kOrange = PdfColor.fromInt(0xFFE65100);
@@ -15,21 +23,116 @@ const _kTextGrey = PdfColor.fromInt(0xFF757575);
 const _kDivider = PdfColor.fromInt(0xFFE0E0E0);
 const _kWhite = PdfColors.white;
 
+// ─── FORMATO DE NÚMEROS ───
+final _bsFmt = NumberFormat('#,##0.00', 'es_BO');
+final _usdFmt = NumberFormat('#,##0.00', 'en_US');
+
+/// 1234.5 -> "Bs 1.234,50"
+String _bs(double v) => 'Bs ${_bsFmt.format(v)}';
+
+/// 12.5 -> "$ 12.50"
+String _usd(double v) => '\$ ${_usdFmt.format(v)}';
+
+String _qty(num q) => q == q.roundToDouble() ? '${q.toInt()}' : '$q';
+
+String _ticketNumber(String id) =>
+    id.length > 8 ? id.substring(0, 8).toUpperCase() : id;
+
+// ═══════════════════════════════════════════════════════════
+//  RESUMEN DE PAGOS E INVENTARIO (lógica compartida)
+// ═══════════════════════════════════════════════════════════
+class _SoldItem {
+  final String name;
+  num qty;
+  double total;
+  _SoldItem(this.name, this.qty, this.total);
+}
+
+class _Summary {
+  double cashBsUsd = 0, cashBsBs = 0; // Efectivo en Bolivianos
+  double cashUsd = 0; // Efectivo en Dólares
+  double qrUsd = 0, qrBs = 0; // QR / Transferencia
+  double cardUsd = 0, cardBs = 0; // Tarjeta
+  final Map<String, _SoldItem> items = {};
+
+  _Summary();
+
+  factory _Summary.from(List<Sale> sales) {
+    final s = _Summary();
+    for (final sale in sales) {
+      for (final payment in sale.payments) {
+        final method = payment.method.toLowerCase();
+        final usd = payment.amount;
+        final bs = usd * sale.exchangeRate;
+
+        if (method.contains('pendiente')) {
+          continue; // deuda, no es ingreso
+        } else if (method.contains('usd') || method.contains('\$')) {
+          s.cashUsd += usd;
+        } else if (method.contains('qr') ||
+            method.contains('transf') ||
+            method.contains('simple')) {
+          s.qrUsd += usd;
+          s.qrBs += bs;
+        } else if (method.contains('tarjeta') || method.contains('punto')) {
+          s.cardUsd += usd;
+          s.cardBs += bs;
+        } else {
+          s.cashBsUsd += usd;
+          s.cashBsBs += bs;
+        }
+      }
+
+      for (final d in sale.details) {
+        final existing = s.items[d.productId];
+        if (existing != null) {
+          existing.qty += d.quantity;
+          existing.total += d.subtotalUSD;
+        } else {
+          s.items[d.productId] = _SoldItem(
+            d.productName,
+            d.quantity,
+            d.subtotalUSD,
+          );
+        }
+      }
+    }
+    return s;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GENERADOR
+// ═══════════════════════════════════════════════════════════
 class PdfInvoiceGenerator {
   static pw.Widget _divider() =>
       pw.Divider(height: 1, thickness: 1, color: _kDivider);
 
+  static Future<pw.Document> _newDocument() async {
+    final font = await PdfGoogleFonts.robotoRegular();
+    final fontBold = await PdfGoogleFonts.robotoBold();
+    return pw.Document(
+      theme: pw.ThemeData.withFont(base: font, bold: fontBold),
+    );
+  }
+
+  // ─── ENCABEZADO (ticket 80mm) ───
   static pw.Widget _buildHeader(
     String documentType, {
     String? subtitle,
     PdfColor color = _kDarkGreen,
   }) {
+    final extraLines = [kBusinessNit, kBusinessAddress, kBusinessPhone]
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+
     return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
         pw.Center(
           child: pw.Text(
-            'INVENTORY',
+            kBusinessName.toUpperCase(),
+            textAlign: pw.TextAlign.center,
             style: pw.TextStyle(
               color: color,
               fontSize: 18,
@@ -38,9 +141,17 @@ class PdfInvoiceGenerator {
             ),
           ),
         ),
-        pw.SizedBox(height: 4),
+        ...extraLines.map(
+          (l) => pw.Center(
+            child: pw.Text(
+              l,
+              textAlign: pw.TextAlign.center,
+              style: pw.TextStyle(color: _kTextGrey, fontSize: 8),
+            ),
+          ),
+        ),
+        pw.SizedBox(height: 6),
         pw.Container(
-          width: double.infinity,
           color: color,
           padding: const pw.EdgeInsets.symmetric(vertical: 6),
           child: pw.Center(
@@ -50,7 +161,7 @@ class PdfInvoiceGenerator {
                 color: _kWhite,
                 fontSize: 10,
                 fontWeight: pw.FontWeight.bold,
-                letterSpacing: 0.5,
+                letterSpacing: 1,
               ),
             ),
           ),
@@ -79,14 +190,18 @@ class PdfInvoiceGenerator {
       children: [
         pw.Container(
           width: double.infinity,
-          color: bg,
-          padding: const pw.EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          decoration: pw.BoxDecoration(
+            color: bg,
+            border: pw.Border(left: pw.BorderSide(color: color, width: 3)),
+          ),
+          padding: const pw.EdgeInsets.symmetric(vertical: 6, horizontal: 6),
           child: pw.Text(
-            '> $title',
+            title,
             style: pw.TextStyle(
               color: color,
               fontSize: 10,
               fontWeight: pw.FontWeight.bold,
+              letterSpacing: 0.5,
             ),
           ),
         ),
@@ -119,14 +234,101 @@ class PdfInvoiceGenerator {
     );
   }
 
+  /// Línea de ingreso por método de pago (USD arriba, Bs abajo)
+  static pw.Widget _paymentRow(String label, double usd, double? bs) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(bottom: 8),
+      child: pw.Row(
+        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(label, style: pw.TextStyle(color: _kTextGrey, fontSize: 9)),
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.end,
+            children: [
+              pw.Text(
+                _usd(usd),
+                style: pw.TextStyle(
+                  color: _kDarkGreen,
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+              if (bs != null)
+                pw.Text(
+                  _bs(bs),
+                  style: pw.TextStyle(
+                    color: _kDarkGreen,
+                    fontSize: 9,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Todas las líneas de ingresos (ticket)
+  static List<pw.Widget> _paymentRows(_Summary s) => [
+        if (s.cashBsUsd > 0)
+          _paymentRow('• Efectivo (Bs):', s.cashBsUsd, s.cashBsBs),
+        if (s.cashUsd > 0) _paymentRow('• Efectivo (\$):', s.cashUsd, null),
+        if (s.qrUsd > 0) _paymentRow('• QR / Transferencia:', s.qrUsd, s.qrBs),
+        if (s.cardUsd > 0) _paymentRow('• Tarjeta:', s.cardUsd, s.cardBs),
+      ];
+
+  /// Línea de artículo (ticket)
+  static pw.Widget _itemRow(
+    num qty,
+    String name,
+    double total, {
+    PdfColor qtyColor = _kDarkGreen,
+  }) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(bottom: 4),
+      child: pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(
+            width: 22,
+            child: pw.Text(
+              '${_qty(qty)}x',
+              style: pw.TextStyle(
+                fontSize: 8,
+                fontWeight: pw.FontWeight.bold,
+                color: qtyColor,
+              ),
+            ),
+          ),
+          pw.Expanded(
+            child: pw.Text(
+              name,
+              style: pw.TextStyle(fontSize: 8, color: _kTextDark),
+            ),
+          ),
+          pw.Text(
+            _usd(total),
+            style: pw.TextStyle(
+              fontSize: 8,
+              fontWeight: pw.FontWeight.bold,
+              color: _kTextDark,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   static pw.Widget _buildTotalsBox(
     double totalUSD,
-    double totalVES, {
+    double totalBs, {
     PdfColor color = _kDarkGreen,
     String title = 'TOTALES',
     String labelUSD = 'TOTAL USD:',
-    String labelVES = 'TOTAL VES:',
-    bool showVES = true,
+    String labelBs = 'TOTAL Bs:',
+    bool showBs = true,
   }) {
     return pw.Container(
       decoration: pw.BoxDecoration(
@@ -158,38 +360,38 @@ class PdfInvoiceGenerator {
                 labelUSD,
                 style: pw.TextStyle(
                   color: color,
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: pw.FontWeight.bold,
                 ),
               ),
               pw.Text(
-                '\$${totalUSD.toStringAsFixed(2)}',
+                _usd(totalUSD),
                 style: pw.TextStyle(
                   color: color,
-                  fontSize: 16,
+                  fontSize: 15,
                   fontWeight: pw.FontWeight.bold,
                 ),
               ),
             ],
           ),
-          if (showVES) ...[
+          if (showBs) ...[
             pw.SizedBox(height: 6),
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  labelVES,
+                  labelBs,
                   style: pw.TextStyle(
                     color: color,
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: pw.FontWeight.bold,
                   ),
                 ),
                 pw.Text(
-                  'Bs. ${totalVES.toStringAsFixed(2)}',
+                  _bs(totalBs),
                   style: pw.TextStyle(
                     color: color,
-                    fontSize: 14,
+                    fontSize: 15,
                     fontWeight: pw.FontWeight.bold,
                   ),
                 ),
@@ -210,13 +412,14 @@ class PdfInvoiceGenerator {
         pw.Center(
           child: pw.Text(
             message,
+            textAlign: pw.TextAlign.center,
             style: pw.TextStyle(color: _kTextGrey, fontSize: 8),
           ),
         ),
         pw.SizedBox(height: 2),
         pw.Center(
           child: pw.Text(
-            'Inventory & POS v1.9.3',
+            '$kBusinessName · Inventory & POS',
             style: pw.TextStyle(color: _kTextGrey, fontSize: 7),
           ),
         ),
@@ -224,58 +427,16 @@ class PdfInvoiceGenerator {
     );
   }
 
+  // ═════════════════════════════════════════════════════════
+  //  CIERRE DE CAJA (REPORTE Z)
+  // ═════════════════════════════════════════════════════════
   static Future<Uint8List> generateZReport(
     List<Sale> sales,
     double totalUSD,
     double totalVES,
   ) async {
-    final font = await PdfGoogleFonts.robotoRegular();
-    final fontBold = await PdfGoogleFonts.robotoBold();
-    final pdf = pw.Document(
-      theme: pw.ThemeData.withFont(base: font, bold: fontBold),
-    );
-
-    double efectivoBs_usd = 0.0, efectivoBs_ves = 0.0, efectivoUsd_usd = 0.0;
-    double pagoMovil_usd = 0.0,
-        pagoMovil_ves = 0.0,
-        puntoVenta_usd = 0.0,
-        puntoVenta_ves = 0.0;
-    final Map<String, Map<String, dynamic>> aggregatedItems = {};
-
-    for (var sale in sales) {
-      for (var payment in sale.payments) {
-        final method = payment.method.toLowerCase();
-        final amountUSD = payment.amount;
-        final amountVES = amountUSD * sale.exchangeRate;
-
-        if (method.contains('usd') || method.contains('\$')) {
-          efectivoUsd_usd += amountUSD;
-        } else if (method.contains('móvil') || method.contains('movil')) {
-          pagoMovil_usd += amountUSD;
-          pagoMovil_ves += amountVES;
-        } else if (method.contains('punto') || method.contains('tarjeta')) {
-          puntoVenta_usd += amountUSD;
-          puntoVenta_ves += amountVES;
-        } else if (!method.contains('transferencia') &&
-            !method.contains('pendiente')) {
-          efectivoBs_usd += amountUSD;
-          efectivoBs_ves += amountVES;
-        }
-      }
-
-      for (var detail in sale.details) {
-        if (aggregatedItems.containsKey(detail.productId)) {
-          aggregatedItems[detail.productId]!['qty'] += detail.quantity;
-          aggregatedItems[detail.productId]!['total'] += detail.subtotalUSD;
-        } else {
-          aggregatedItems[detail.productId] = {
-            'name': detail.productName,
-            'qty': detail.quantity,
-            'total': detail.subtotalUSD,
-          };
-        }
-      }
-    }
+    final pdf = await _newDocument();
+    final s = _Summary.from(sales);
 
     pdf.addPage(
       pw.Page(
@@ -298,173 +459,19 @@ class PdfInvoiceGenerator {
               pw.SizedBox(height: 8),
 
               _buildSectionTitle('RESUMEN DE INGRESOS'),
-              if (efectivoBs_usd > 0)
-                pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 8),
-                  child: pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                    children: [
-                      pw.Text(
-                        '• Efectivo (Bs):',
-                        style: pw.TextStyle(color: _kTextGrey, fontSize: 9),
-                      ),
-                      pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.end,
-                        children: [
-                          pw.Text(
-                            '\$${efectivoBs_usd.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                          pw.Text(
-                            'Bs. ${efectivoBs_ves.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              if (efectivoUsd_usd > 0)
-                pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 8),
-                  child: pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                    children: [
-                      pw.Text(
-                        '• Efectivo (\$):',
-                        style: pw.TextStyle(color: _kTextGrey, fontSize: 9),
-                      ),
-                      pw.Text(
-                        '\$${efectivoUsd_usd.toStringAsFixed(2)}',
-                        style: pw.TextStyle(
-                          color: _kDarkGreen,
-                          fontSize: 9,
-                          fontWeight: pw.FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (pagoMovil_usd > 0)
-                pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 8),
-                  child: pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                    children: [
-                      pw.Text(
-                        '• Pago Movil:',
-                        style: pw.TextStyle(color: _kTextGrey, fontSize: 9),
-                      ),
-                      pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.end,
-                        children: [
-                          pw.Text(
-                            '\$${pagoMovil_usd.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                          pw.Text(
-                            'Bs. ${pagoMovil_ves.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              if (puntoVenta_usd > 0)
-                pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 8),
-                  child: pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                    children: [
-                      pw.Text(
-                        '• Tarjeta (Punto):',
-                        style: pw.TextStyle(color: _kTextGrey, fontSize: 9),
-                      ),
-                      pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.end,
-                        children: [
-                          pw.Text(
-                            '\$${puntoVenta_usd.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                          pw.Text(
-                            'Bs. ${puntoVenta_ves.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              color: _kDarkGreen,
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              ..._paymentRows(s),
               pw.SizedBox(height: 8),
 
               _buildSectionTitle('INVENTARIO MOVILIZADO'),
-              if (aggregatedItems.isEmpty)
+              if (s.items.isEmpty)
                 pw.Text(
                   'No hay artículos registrados.',
                   style: pw.TextStyle(fontSize: 8, color: _kTextGrey),
                 )
               else
-                ...aggregatedItems.values.map((item) {
-                  return pw.Padding(
-                    padding: const pw.EdgeInsets.only(bottom: 4),
-                    child: pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.SizedBox(
-                          width: 20,
-                          child: pw.Text(
-                            '${item['qty']}x',
-                            style: pw.TextStyle(
-                              fontSize: 8,
-                              fontWeight: pw.FontWeight.bold,
-                              color: _kDarkGreen,
-                            ),
-                          ),
-                        ),
-                        pw.Expanded(
-                          child: pw.Text(
-                            item['name'],
-                            style: pw.TextStyle(fontSize: 8, color: _kTextDark),
-                          ),
-                        ),
-                        pw.Text(
-                          '\$${(item['total'] as double).toStringAsFixed(2)}',
-                          style: pw.TextStyle(
-                            fontSize: 8,
-                            fontWeight: pw.FontWeight.bold,
-                            color: _kTextDark,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
+                ...s.items.values.map(
+                  (i) => _itemRow(i.qty, i.name, i.total),
+                ),
 
               pw.SizedBox(height: 12),
               _buildTotalsBox(totalUSD, totalVES),
@@ -477,12 +484,11 @@ class PdfInvoiceGenerator {
     return pdf.save();
   }
 
+  // ═════════════════════════════════════════════════════════
+  //  RECIBO DE VENTA
+  // ═════════════════════════════════════════════════════════
   static Future<Uint8List> generateInvoice(Sale sale) async {
-    final font = await PdfGoogleFonts.robotoRegular();
-    final fontBold = await PdfGoogleFonts.robotoBold();
-    final pdf = pw.Document(
-      theme: pw.ThemeData.withFont(base: font, bold: fontBold),
-    );
+    final pdf = await _newDocument();
 
     pdf.addPage(
       pw.Page(
@@ -495,9 +501,7 @@ class PdfInvoiceGenerator {
               _buildHeader('Recibo de Venta'),
               _buildInfoRow(
                 'Nro Ticket:',
-                sale.id.length > 8
-                    ? sale.id.substring(0, 8).toUpperCase()
-                    : sale.id,
+                _ticketNumber(sale.id),
                 isBold: true,
               ),
               _buildInfoRow(
@@ -505,81 +509,43 @@ class PdfInvoiceGenerator {
                 DateFormat('dd/MM/yyyy HH:mm').format(sale.date),
               ),
               _buildInfoRow(
-                'Tasa BCV:',
-                '${sale.exchangeRate.toStringAsFixed(2)} VES/USD',
+                'Dólar paralelo:',
+                '${_bsFmt.format(sale.exchangeRate)} Bs/USD',
               ),
               if ((sale.debtorName ?? '').isNotEmpty)
                 _buildInfoRow('Cliente:', sale.debtorName!, isBold: true),
               pw.SizedBox(height: 8),
 
               _buildSectionTitle('ARTÍCULOS'),
-              ...sale.details
-                  .map(
-                    (item) => pw.Padding(
-                      padding: const pw.EdgeInsets.only(bottom: 4),
-                      child: pw.Row(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.SizedBox(
-                            width: 20,
-                            child: pw.Text(
-                              '${item.quantity}x',
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                fontWeight: pw.FontWeight.bold,
-                                color: _kDarkGreen,
-                              ),
-                            ),
-                          ),
-                          pw.Expanded(
-                            child: pw.Text(
-                              item.productName,
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                color: _kTextDark,
-                              ),
-                            ),
-                          ),
-                          pw.Text(
-                            '\$${item.subtotalUSD.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              fontSize: 8,
-                              fontWeight: pw.FontWeight.bold,
-                              color: _kTextDark,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                  .toList(),
+              ...sale.details.map(
+                (item) =>
+                    _itemRow(item.quantity, item.productName, item.subtotalUSD),
+              ),
               pw.SizedBox(height: 8),
 
               _buildSectionTitle('MÉTODO DE PAGO'),
-              ...sale.payments
-                  .map(
-                    (p) => pw.Padding(
-                      padding: const pw.EdgeInsets.only(bottom: 2),
-                      child: pw.Row(
-                        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                        children: [
-                          pw.Text(
-                            '• ${p.method}',
-                            style: pw.TextStyle(fontSize: 9, color: _kTextGrey),
-                          ),
-                          pw.Text(
-                            '\$${p.amount.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              fontSize: 9,
-                              fontWeight: pw.FontWeight.bold,
-                              color: _kDarkGreen,
-                            ),
-                          ),
-                        ],
+              ...sale.payments.map(
+                (p) => pw.Padding(
+                  padding: const pw.EdgeInsets.only(bottom: 2),
+                  child: pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text(
+                        '• ${p.method}',
+                        style: pw.TextStyle(fontSize: 9, color: _kTextGrey),
                       ),
-                    ),
-                  )
-                  .toList(),
+                      pw.Text(
+                        _usd(p.amount),
+                        style: pw.TextStyle(
+                          fontSize: 9,
+                          fontWeight: pw.FontWeight.bold,
+                          color: _kDarkGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               pw.SizedBox(height: 12),
 
               _buildTotalsBox(sale.totalUSD, sale.totalVES),
@@ -592,15 +558,14 @@ class PdfInvoiceGenerator {
     return pdf.save();
   }
 
+  // ═════════════════════════════════════════════════════════
+  //  CUENTA POR COBRAR
+  // ═════════════════════════════════════════════════════════
   static Future<Uint8List> generateSimpleInvoice(Sale sale) async {
-    final font = await PdfGoogleFonts.robotoRegular();
-    final fontBold = await PdfGoogleFonts.robotoBold();
-    final pdf = pw.Document(
-      theme: pw.ThemeData.withFont(base: font, bold: fontBold),
-    );
+    final pdf = await _newDocument();
 
     double pendienteUSD = 0.0;
-    for (var p in sale.payments) {
+    for (final p in sale.payments) {
       if (p.method.toLowerCase().contains('pendiente')) {
         pendienteUSD += p.amount;
       }
@@ -622,16 +587,13 @@ class PdfInvoiceGenerator {
               ),
               _buildInfoRow(
                 'Nro Ticket:',
-                sale.id.length > 8
-                    ? sale.id.substring(0, 8).toUpperCase()
-                    : sale.id,
+                _ticketNumber(sale.id),
                 isBold: true,
               ),
               _buildInfoRow(
                 'Fecha:',
                 DateFormat('dd/MM/yyyy HH:mm').format(sale.date),
               ),
-              // NOTA: Se ha quitado la tasa de BCV.
               _buildInfoRow(
                 'Deudor:',
                 sale.debtorName ?? 'Cliente No Registrado',
@@ -644,55 +606,24 @@ class PdfInvoiceGenerator {
                 color: _kOrange,
                 bg: _kLightOrange,
               ),
-              ...sale.details
-                  .map(
-                    (item) => pw.Padding(
-                      padding: const pw.EdgeInsets.only(bottom: 4),
-                      child: pw.Row(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.SizedBox(
-                            width: 20,
-                            child: pw.Text(
-                              '${item.quantity}x',
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                fontWeight: pw.FontWeight.bold,
-                                color: _kOrange,
-                              ),
-                            ),
-                          ),
-                          pw.Expanded(
-                            child: pw.Text(
-                              item.productName,
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                color: _kTextDark,
-                              ),
-                            ),
-                          ),
-                          pw.Text(
-                            '\$${item.subtotalUSD.toStringAsFixed(2)}',
-                            style: pw.TextStyle(
-                              fontSize: 8,
-                              fontWeight: pw.FontWeight.bold,
-                              color: _kTextDark,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                  .toList(),
+              ...sale.details.map(
+                (item) => _itemRow(
+                  item.quantity,
+                  item.productName,
+                  item.subtotalUSD,
+                  qtyColor: _kOrange,
+                ),
+              ),
               pw.SizedBox(height: 12),
 
+              // Se muestra también el equivalente en Bs al dólar paralelo
               _buildTotalsBox(
                 pendienteUSD,
-                0.0,
+                pendienteUSD * sale.exchangeRate,
                 color: _kOrange,
                 title: 'SALDO DEUDOR',
                 labelUSD: 'FALTA USD:',
-                showVES: false,
+                labelBs: 'FALTA Bs:',
               ),
               pw.SizedBox(height: 10),
 
@@ -725,60 +656,54 @@ class PdfInvoiceGenerator {
     return pdf.save();
   }
 
+  // ═════════════════════════════════════════════════════════
+  //  REPORTE GLOBAL DE VENTAS (A4)
+  // ═════════════════════════════════════════════════════════
+  static pw.Widget _th(String text, {pw.TextAlign align = pw.TextAlign.left}) =>
+      pw.Padding(
+        padding: const pw.EdgeInsets.all(6),
+        child: pw.Text(
+          text,
+          textAlign: align,
+          style: pw.TextStyle(
+            fontWeight: pw.FontWeight.bold,
+            fontSize: 9,
+            color: _kWhite,
+          ),
+        ),
+      );
+
+  static pw.Widget _td(
+    String text, {
+    pw.TextAlign align = pw.TextAlign.left,
+    bool bold = false,
+    PdfColor color = _kTextDark,
+    double size = 8,
+  }) =>
+      pw.Padding(
+        padding: const pw.EdgeInsets.all(6),
+        child: pw.Text(
+          text,
+          textAlign: align,
+          style: pw.TextStyle(
+            fontSize: size,
+            color: color,
+            fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          ),
+        ),
+      );
+
   static Future<Uint8List> generateSalesReport(
     List<Sale> sales,
     String periodName,
   ) async {
-    final font = await PdfGoogleFonts.robotoRegular();
-    final fontBold = await PdfGoogleFonts.robotoBold();
-    final pdf = pw.Document(
-      theme: pw.ThemeData.withFont(base: font, bold: fontBold),
-    );
+    final pdf = await _newDocument();
+    final s = _Summary.from(sales);
 
-    double totalUSD = 0.0, totalVES = 0.0;
-    double efectivoBs_usd = 0.0, efectivoBs_ves = 0.0, efectivoUsd_usd = 0.0;
-    double pagoMovil_usd = 0.0,
-        pagoMovil_ves = 0.0,
-        puntoVenta_usd = 0.0,
-        puntoVenta_ves = 0.0;
-    final Map<String, Map<String, dynamic>> aggregatedItems = {};
-
-    for (var sale in sales) {
+    double totalUSD = 0.0, totalBs = 0.0;
+    for (final sale in sales) {
       totalUSD += sale.totalUSD;
-      totalVES += sale.totalVES;
-
-      for (var payment in sale.payments) {
-        final method = payment.method.toLowerCase();
-        final amountUSD = payment.amount;
-        final amountVES = amountUSD * sale.exchangeRate;
-
-        if (method.contains('usd') || method.contains('\$')) {
-          efectivoUsd_usd += amountUSD;
-        } else if (method.contains('móvil') || method.contains('movil')) {
-          pagoMovil_usd += amountUSD;
-          pagoMovil_ves += amountVES;
-        } else if (method.contains('punto') || method.contains('tarjeta')) {
-          puntoVenta_usd += amountUSD;
-          puntoVenta_ves += amountVES;
-        } else if (!method.contains('transferencia') &&
-            !method.contains('pendiente')) {
-          efectivoBs_usd += amountUSD;
-          efectivoBs_ves += amountVES;
-        }
-      }
-
-      for (var detail in sale.details) {
-        if (aggregatedItems.containsKey(detail.productId)) {
-          aggregatedItems[detail.productId]!['qty'] += detail.quantity;
-          aggregatedItems[detail.productId]!['total'] += detail.subtotalUSD;
-        } else {
-          aggregatedItems[detail.productId] = {
-            'name': detail.productName,
-            'qty': detail.quantity,
-            'total': detail.subtotalUSD,
-          };
-        }
-      }
+      totalBs += sale.totalVES;
     }
 
     pdf.addPage(
@@ -795,7 +720,7 @@ class PdfInvoiceGenerator {
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.Text(
-                      'INVENTORY',
+                      kBusinessName.toUpperCase(),
                       style: pw.TextStyle(
                         color: _kDarkGreen,
                         fontSize: 24,
@@ -842,7 +767,7 @@ class PdfInvoiceGenerator {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  'Inventory & POS v1.9.3',
+                  '$kBusinessName · Inventory & POS',
                   style: pw.TextStyle(color: _kTextGrey, fontSize: 8),
                 ),
                 pw.Text(
@@ -864,25 +789,22 @@ class PdfInvoiceGenerator {
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
                       _buildSectionTitle('RESUMEN DE INGRESOS POR MÉTODO'),
-                      if (efectivoBs_usd > 0)
+                      if (s.cashBsUsd > 0)
                         _buildInfoRow(
                           '• Efectivo (Bs):',
-                          '\$${efectivoBs_usd.toStringAsFixed(2)}  /  Bs. ${efectivoBs_ves.toStringAsFixed(2)}',
+                          '${_usd(s.cashBsUsd)}  /  ${_bs(s.cashBsBs)}',
                         ),
-                      if (efectivoUsd_usd > 0)
+                      if (s.cashUsd > 0)
+                        _buildInfoRow('• Efectivo (\$):', _usd(s.cashUsd)),
+                      if (s.qrUsd > 0)
                         _buildInfoRow(
-                          '• Efectivo (\$):',
-                          '\$${efectivoUsd_usd.toStringAsFixed(2)}',
+                          '• QR / Transferencia:',
+                          '${_usd(s.qrUsd)}  /  ${_bs(s.qrBs)}',
                         ),
-                      if (pagoMovil_usd > 0)
+                      if (s.cardUsd > 0)
                         _buildInfoRow(
-                          '• Pago Móvil:',
-                          '\$${pagoMovil_usd.toStringAsFixed(2)}  /  Bs. ${pagoMovil_ves.toStringAsFixed(2)}',
-                        ),
-                      if (puntoVenta_usd > 0)
-                        _buildInfoRow(
-                          '• Punto de Venta:',
-                          '\$${puntoVenta_usd.toStringAsFixed(2)}  /  Bs. ${puntoVenta_ves.toStringAsFixed(2)}',
+                          '• Tarjeta:',
+                          '${_usd(s.cardUsd)}  /  ${_bs(s.cardBs)}',
                         ),
                     ],
                   ),
@@ -890,7 +812,7 @@ class PdfInvoiceGenerator {
                 pw.SizedBox(width: 20),
                 pw.Expanded(
                   flex: 2,
-                  child: _buildTotalsBox(totalUSD, totalVES),
+                  child: _buildTotalsBox(totalUSD, totalBs),
                 ),
               ],
             ),
@@ -900,82 +822,57 @@ class PdfInvoiceGenerator {
             pw.Table(
               border: pw.TableBorder.all(color: _kDivider, width: 1),
               columnWidths: {
-                0: const pw.FlexColumnWidth(1.5),
-                1: const pw.FlexColumnWidth(1.5),
-                2: const pw.FlexColumnWidth(2),
+                0: const pw.FlexColumnWidth(1.6),
+                1: const pw.FlexColumnWidth(1.3),
+                2: const pw.FlexColumnWidth(1.8),
                 3: const pw.FlexColumnWidth(2),
-                4: const pw.FlexColumnWidth(1.5),
+                4: const pw.FlexColumnWidth(1.3),
+                5: const pw.FlexColumnWidth(1.7),
               },
               children: [
                 pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: _kLightGrey),
-                  children:
-                      ['Fecha', 'Ticket', 'Cliente', 'Método(s)', 'Total USD']
-                          .map(
-                            (h) => pw.Padding(
-                              padding: const pw.EdgeInsets.all(6),
-                              child: pw.Text(
-                                h,
-                                style: pw.TextStyle(
-                                  fontWeight: pw.FontWeight.bold,
-                                  fontSize: 9,
-                                  color: _kDarkGreen,
-                                ),
-                              ),
-                            ),
-                          )
-                          .toList(),
+                  decoration: const pw.BoxDecoration(color: _kDarkGreen),
+                  children: [
+                    _th('Fecha'),
+                    _th('Ticket'),
+                    _th('Cliente'),
+                    _th('Método(s)'),
+                    _th('Total USD', align: pw.TextAlign.right),
+                    _th('Total Bs', align: pw.TextAlign.right),
+                  ],
                 ),
-                ...sales.map((s) {
-                  final methods = s.payments
-                      .map((p) => p.method)
-                      .toSet()
-                      .join(', ');
+                ...sales.asMap().entries.map((e) {
+                  final sale = e.value;
+                  final methods =
+                      sale.payments.map((p) => p.method).toSet().join(', ');
                   return pw.TableRow(
+                    decoration: pw.BoxDecoration(
+                      color: e.key.isOdd ? _kLightGrey : _kWhite,
+                    ),
                     children: [
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text(
-                          DateFormat('dd/MM/yy HH:mm').format(s.date),
-                          style: const pw.TextStyle(fontSize: 8),
-                        ),
+                      _td(DateFormat('dd/MM/yy HH:mm').format(sale.date)),
+                      _td(
+                        sale.id.length > 8 ? sale.id.substring(0, 8) : sale.id,
                       ),
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text(
-                          s.id.length > 8 ? s.id.substring(0, 8) : s.id,
-                          style: const pw.TextStyle(fontSize: 8),
-                        ),
+                      _td(sale.debtorName ?? 'Contado'),
+                      _td(methods),
+                      _td(
+                        _usd(sale.totalUSD),
+                        align: pw.TextAlign.right,
+                        bold: true,
+                        color: _kDarkGreen,
+                        size: 9,
                       ),
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text(
-                          s.debtorName ?? 'Contado',
-                          style: const pw.TextStyle(fontSize: 8),
-                        ),
-                      ),
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text(
-                          methods,
-                          style: const pw.TextStyle(fontSize: 8),
-                        ),
-                      ),
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text(
-                          '\$${s.totalUSD.toStringAsFixed(2)}',
-                          textAlign: pw.TextAlign.right,
-                          style: pw.TextStyle(
-                            fontSize: 9,
-                            fontWeight: pw.FontWeight.bold,
-                            color: _kDarkGreen,
-                          ),
-                        ),
+                      _td(
+                        _bs(sale.totalVES),
+                        align: pw.TextAlign.right,
+                        bold: true,
+                        color: _kDarkGreen,
+                        size: 9,
                       ),
                     ],
                   );
-                }).toList(),
+                }),
               ],
             ),
             pw.SizedBox(height: 20),
@@ -990,61 +887,32 @@ class PdfInvoiceGenerator {
               },
               children: [
                 pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: _kLightGrey),
-                  children: ['Cant.', 'Producto', 'Total Generado']
-                      .map(
-                        (h) => pw.Padding(
-                          padding: const pw.EdgeInsets.all(6),
-                          child: pw.Text(
-                            h,
-                            style: pw.TextStyle(
-                              fontWeight: pw.FontWeight.bold,
-                              fontSize: 9,
-                              color: _kDarkGreen,
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(),
+                  decoration: const pw.BoxDecoration(color: _kDarkGreen),
+                  children: [
+                    _th('Cant.', align: pw.TextAlign.center),
+                    _th('Producto'),
+                    _th('Total Generado', align: pw.TextAlign.right),
+                  ],
                 ),
-                ...aggregatedItems.values
-                    .map(
-                      (item) => pw.TableRow(
-                        children: [
-                          pw.Padding(
-                            padding: const pw.EdgeInsets.all(6),
-                            child: pw.Text(
-                              '${item['qty']}',
-                              textAlign: pw.TextAlign.center,
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                fontWeight: pw.FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          pw.Padding(
-                            padding: const pw.EdgeInsets.all(6),
-                            child: pw.Text(
-                              item['name'],
-                              style: const pw.TextStyle(fontSize: 8),
-                            ),
-                          ),
-                          pw.Padding(
-                            padding: const pw.EdgeInsets.all(6),
-                            child: pw.Text(
-                              '\$${(item['total'] as double).toStringAsFixed(2)}',
-                              textAlign: pw.TextAlign.right,
-                              style: pw.TextStyle(
-                                fontSize: 8,
-                                fontWeight: pw.FontWeight.bold,
-                                color: _kDarkGreen,
-                              ),
-                            ),
-                          ),
-                        ],
+                ...s.items.values.toList().asMap().entries.map((e) {
+                  final item = e.value;
+                  return pw.TableRow(
+                    decoration: pw.BoxDecoration(
+                      color: e.key.isOdd ? _kLightGrey : _kWhite,
+                    ),
+                    children: [
+                      _td(_qty(item.qty),
+                          align: pw.TextAlign.center, bold: true),
+                      _td(item.name),
+                      _td(
+                        _usd(item.total),
+                        align: pw.TextAlign.right,
+                        bold: true,
+                        color: _kDarkGreen,
                       ),
-                    )
-                    .toList(),
+                    ],
+                  );
+                }),
               ],
             ),
           ];

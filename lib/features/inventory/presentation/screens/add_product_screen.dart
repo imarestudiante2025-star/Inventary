@@ -1,8 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:inventary/core/utils/currency.dart';
 import '../../../../core/providers/core_providers.dart';
 import '../../domain/product.dart';
 import '../providers/inventory_provider.dart';
+
+// ── Paleta de marca ──────────────────────────────────────────────────────
+const Color _emerald = Color(0xFF0B7A5E);
+const Color _emeraldDark = Color(0xFF05382F);
+const Color _gold = Color(0xFFFFB400);
+const Color _goldDark = Color(0xFFE0A100);
+const Color _bg = Color(0xFFF4F8F6);
 
 class AddProductScreen extends ConsumerStatefulWidget {
   const AddProductScreen({super.key});
@@ -32,7 +41,6 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
 
   Future<void> _generateNextId() async {
     try {
-      // Intentar obtener productos actuales para generar el siguiente ID
       final products = await ref.read(productRepositoryProvider).getProducts();
       int maxId = 0;
       final idPattern = RegExp(r'PRD-(\d+)');
@@ -57,33 +65,51 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     }
   }
 
+  double _num(String text) =>
+      double.tryParse(text.trim().replaceAll(',', '.')) ?? 0;
+
   Future<void> _saveProduct() async {
     if (_formKey.currentState!.validate()) {
       setState(() => _isLoading = true);
-      
+
       try {
         final newProduct = Product(
           id: _idController.text,
-          name: _nameController.text,
-          description: _descController.text,
-          costPriceUSD: double.parse(_costController.text),
-          salePriceUSD: double.parse(_priceController.text),
-          stockQuantity: int.parse(_stockController.text),
-          barCode: _barcodeController.text,
+          name: _nameController.text.trim(),
+          description: _descController.text.trim(),
+          costPriceUSD: _num(_costController.text),
+          salePriceUSD: _num(_priceController.text),
+          stockQuantity: int.parse(_stockController.text.trim()),
+          barCode: _barcodeController.text.trim(),
         );
 
         await ref.read(inventoryProvider.notifier).addProduct(newProduct);
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Producto agregado con éxito', style: TextStyle(color: Colors.white)), backgroundColor: Colors.green),
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
+              backgroundColor: _emerald,
+              content: const Text(
+                'Producto guardado con éxito',
+                style: TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.w700),
+              ),
+            ),
           );
-          Navigator.pop(context); // Regresar al inventario
+          Navigator.pop(context);
         }
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error al guardar: $e', style: const TextStyle(color: Colors.white)), backgroundColor: Colors.red),
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: Colors.red,
+              content: Text('Error al guardar: $e',
+                  style: const TextStyle(color: Colors.white)),
+            ),
           );
         }
       } finally {
@@ -106,97 +132,441 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     super.dispose();
   }
 
+  // ── Piezas visuales ────────────────────────────────────────────────────
+  Widget _card({required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: _emerald.withValues(alpha: .14),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  InputDecoration _dec(String label, IconData icon, {String? prefix}) {
+    return InputDecoration(
+      labelText: label,
+      prefixText: prefix,
+      prefixIcon: Icon(icon, color: _emerald),
+      filled: true,
+      fillColor: _bg,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: _emerald, width: 1.6),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Colors.red, width: 1.2),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Colors.red, width: 1.6),
+      ),
+    );
+  }
+
+  Widget _bsHint(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 6, top: 6),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: _emerald,
+          fontWeight: FontWeight.w800,
+          fontSize: 13,
+        ),
+      ),
+    );
+  }
+
+  Widget _profitCard(double rate) {
+    final cost = _num(_costController.text);
+    final price = _num(_priceController.text);
+    if (price <= 0) return const SizedBox.shrink();
+
+    final profitUsd = price - cost;
+    final profitBs = profitUsd * rate;
+    final margin = price > 0 ? (profitUsd / price) * 100 : 0;
+    final isLoss = profitUsd < 0;
+    final color = isLoss ? Colors.red.shade700 : _emerald;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: color.withValues(alpha: .4), width: 1.4),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isLoss ? Icons.trending_down_rounded : Icons.trending_up_rounded,
+            color: color,
+            size: 30,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isLoss ? 'PÉRDIDA por unidad' : 'Ganancia por unidad',
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: .5,
+                  ),
+                ),
+                Text(
+                  '${formatBs(profitBs)}  ·  ${margin.toStringAsFixed(0)}%',
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                if (isLoss)
+                  Text(
+                    'Estás vendiendo por debajo del costo.',
+                    style: TextStyle(color: color, fontSize: 12),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: _bg,
       appBar: AppBar(
-        title: const Text('Agregar Nuevo Producto'),
-      ),
-      body: (_isLoading || _isGeneratingId)
-        ? const Center(child: CircularProgressIndicator())
-        : SingleChildScrollView(
-            padding: const EdgeInsets.all(16.0),
-            child: Form(
-              key: _formKey,
-              child: Column(
+        elevation: 0,
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        toolbarHeight: 64,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [_emeraldDark, _emerald],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: const Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              height: 3,
+              child: Row(
                 children: [
-                  TextFormField(
-                    controller: _idController,
-                    decoration: const InputDecoration(
-                      labelText: 'ID del Producto (Auto)',
-                      border: OutlineInputBorder(),
-                      filled: true,
-                    ),
-                    readOnly: true,
-                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    controller: _nameController,
-                    decoration: const InputDecoration(labelText: 'Nombre del Producto'),
-                    validator: (v) => v!.isEmpty ? 'Requerido' : null,
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    controller: _descController,
-                    decoration: const InputDecoration(labelText: 'Descripción'),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _costController,
-                          decoration: const InputDecoration(labelText: 'Costo USD'),
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          validator: (v) => v!.isEmpty ? 'Requerido' : null,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _priceController,
-                          decoration: const InputDecoration(labelText: 'P. Venta USD'),
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          validator: (v) => v!.isEmpty ? 'Requerido' : null,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _stockController,
-                          decoration: const InputDecoration(labelText: 'Stock Inicial'),
-                          keyboardType: TextInputType.number,
-                          validator: (v) => v!.isEmpty ? 'Requerido' : null,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _barcodeController,
-                          decoration: const InputDecoration(labelText: 'Código de Barras'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 30),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.save),
-                      label: const Text('Guardar Producto'),
-                      onPressed: _saveProduct,
-                    ),
-                  ),
+                  Expanded(child: ColoredBox(color: Color(0xFFD52B1E))),
+                  Expanded(child: ColoredBox(color: Color(0xFFF9E300))),
+                  Expanded(child: ColoredBox(color: Color(0xFF007934))),
                 ],
               ),
             ),
           ),
+        ),
+        title: const Text(
+          'Nuevo producto',
+          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+        ),
+      ),
+      body: (_isLoading || _isGeneratingId)
+          ? const Center(child: CircularProgressIndicator(color: _emerald))
+          : ValueListenableBuilder<double>(
+              valueListenable: ExchangeRate.notifier,
+              builder: (context, rate, _) {
+                final cost = _num(_costController.text);
+                final price = _num(_priceController.text);
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Cabecera con ícono e ID
+                        Column(
+                          children: [
+                            Container(
+                              width: 84,
+                              height: 84,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: const LinearGradient(
+                                  colors: [_emeraldDark, _emerald],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                border: Border.all(color: _gold, width: 2.5),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: _gold.withValues(alpha: .4),
+                                    blurRadius: 20,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
+                              ),
+                              child: const Icon(
+                                Icons.add_box_rounded,
+                                color: Colors.white,
+                                size: 42,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 6),
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                    colors: [_gold, _goldDark]),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                'ID automático: ${_idController.text}',
+                                style: const TextStyle(
+                                  color: _emeraldDark,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 13,
+                                  letterSpacing: .5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+
+                        // Datos básicos
+                        _card(
+                          child: Column(
+                            children: [
+                              TextFormField(
+                                controller: _nameController,
+                                textCapitalization: TextCapitalization.sentences,
+                                decoration: _dec(
+                                    'Nombre del producto', Icons.sell_rounded),
+                                validator: (v) =>
+                                    (v == null || v.trim().isEmpty)
+                                        ? 'El nombre es obligatorio'
+                                        : null,
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _descController,
+                                textCapitalization: TextCapitalization.sentences,
+                                decoration: _dec(
+                                    'Descripción (opcional)', Icons.notes_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Precios con vista previa en Bs
+                        _card(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        TextFormField(
+                                          controller: _costController,
+                                          decoration: _dec('Costo USD',
+                                              Icons.shopping_cart_outlined,
+                                              prefix: '\$ '),
+                                          keyboardType:
+                                              const TextInputType
+                                                  .numberWithOptions(
+                                                  decimal: true),
+                                          inputFormatters: [
+                                            FilteringTextInputFormatter.allow(
+                                                RegExp(r'[0-9.,]')),
+                                          ],
+                                          onChanged: (_) => setState(() {}),
+                                          validator: (v) {
+                                            if (v == null || v.trim().isEmpty) {
+                                              return 'Requerido';
+                                            }
+                                            final n = double.tryParse(
+                                                v.replaceAll(',', '.'));
+                                            if (n == null || n < 0) {
+                                              return 'Inválido';
+                                            }
+                                            return null;
+                                          },
+                                        ),
+                                        _bsHint(
+                                            '= ${formatBs(cost * rate)}'),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        TextFormField(
+                                          controller: _priceController,
+                                          decoration: _dec('P. Venta USD',
+                                              Icons.attach_money_rounded,
+                                              prefix: '\$ '),
+                                          keyboardType:
+                                              const TextInputType
+                                                  .numberWithOptions(
+                                                  decimal: true),
+                                          inputFormatters: [
+                                            FilteringTextInputFormatter.allow(
+                                                RegExp(r'[0-9.,]')),
+                                          ],
+                                          onChanged: (_) => setState(() {}),
+                                          validator: (v) {
+                                            if (v == null || v.trim().isEmpty) {
+                                              return 'Requerido';
+                                            }
+                                            final n = double.tryParse(
+                                                v.replaceAll(',', '.'));
+                                            if (n == null || n <= 0) {
+                                              return 'Debe ser > 0';
+                                            }
+                                            return null;
+                                          },
+                                        ),
+                                        _bsHint(
+                                            '= ${formatBs(price * rate)}'),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  'Dólar paralelo: 1 USD = ${formatBs(rate)}',
+                                  style: TextStyle(
+                                    color: Colors.grey[600],
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        _profitCard(rate),
+                        const SizedBox(height: 16),
+
+                        // Stock y código
+                        _card(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _stockController,
+                                  decoration: _dec('Stock inicial',
+                                      Icons.inventory_2_rounded),
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                  ],
+                                  validator: (v) {
+                                    if (v == null || v.trim().isEmpty) {
+                                      return 'Requerido';
+                                    }
+                                    final n = int.tryParse(v);
+                                    if (n == null || n < 0) return 'Inválido';
+                                    return null;
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _barcodeController,
+                                  decoration: _dec('Código de barras',
+                                      Icons.qr_code_2_rounded),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 26),
+
+                        // Botón guardar
+                        Container(
+                          height: 56,
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [_emerald, _emeraldDark],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: _gold, width: 1.8),
+                            boxShadow: [
+                              BoxShadow(
+                                color: _gold.withValues(alpha: .4),
+                                blurRadius: 18,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(18),
+                              onTap: _saveProduct,
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.save_rounded, color: _gold),
+                                  SizedBox(width: 10),
+                                  Text(
+                                    'GUARDAR PRODUCTO',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.2,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
     );
   }
 }
